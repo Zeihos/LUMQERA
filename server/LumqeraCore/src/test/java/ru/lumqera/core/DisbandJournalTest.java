@@ -135,6 +135,21 @@ class DisbandJournalTest {
     }
 
     @Test
+    void damagedBackupContentIsRejectedBeforeRestoringAnything() throws Exception {
+        data("clans.yml", "original");
+        data("wars.yml", "original wars");
+        DisbandJournal.prepare(folder);
+        Files.writeString(folder.resolve("clans.yml"), "changed");
+        Files.writeString(folder.resolve("wars.yml"), "changed wars");
+        Files.writeString(folder.resolve(DisbandJournal.DIRECTORY).resolve("wars.yml"), "tampered backup");
+        IOException error = assertThrows(IOException.class, () -> DisbandJournal.recover(folder));
+        assertTrue(error.getMessage().contains("corrupted backup"));
+        assertEquals("changed", Files.readString(folder.resolve("clans.yml")));
+        assertEquals("changed wars", Files.readString(folder.resolve("wars.yml")));
+        assertTrue(Files.exists(folder.resolve(DisbandJournal.DIRECTORY)));
+    }
+
+    @Test
     void truncatedCommitMarkerCannotBeMistakenForSuccess() throws Exception {
         data("clans.yml", "old");
         DisbandJournal.prepare(folder);

@@ -1,6 +1,9 @@
 package ru.lumqera.core;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -10,6 +13,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.logging.Logger;
 
@@ -49,7 +53,7 @@ final class DisbandJournal {
                     if (!Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS))
                         throw new IOException("Not a regular data file: " + name);
                     Files.copy(original, dir.resolve(name), StandardCopyOption.COPY_ATTRIBUTES);
-                    flags.add("1");
+                    flags.add("1:" + sha256(dir.resolve(name)));
                 } else {
                     flags.add("0");
                 }
@@ -109,12 +113,15 @@ final class DisbandJournal {
             throw new IOException("Disband journal has an invalid manifest");
         // Validate every backup before restoring any of them.
         for (int i = 0; i < FILES.size(); i++) {
-            if (!flags.get(i).equals("0") && !flags.get(i).equals("1"))
+            String entry = flags.get(i);
+            if (!entry.equals("0") && !entry.matches("1:[0-9a-f]{64}"))
                 throw new IOException("Invalid journal manifest entry: " + i);
             Path backup = dir.resolve(FILES.get(i));
-            if (flags.get(i).equals("1") &&
-                    !Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS))
-                throw new IOException("Missing or invalid backup: " + FILES.get(i));
+            if (entry.startsWith("1:")) {
+                if (!Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS) ||
+                        !sha256(backup).equals(entry.substring(2)))
+                    throw new IOException("Missing or corrupted backup: " + FILES.get(i));
+            }
         }
         for (int i = 0; i < FILES.size(); i++) {
             Path target = folder.resolve(FILES.get(i));
@@ -162,6 +169,22 @@ final class DisbandJournal {
         } catch (IOException cleanupFailure) {
             logger.warning("Committed disband; journal cleanup deferred: " + cleanupFailure.getMessage());
         }
+    }
+
+    /** Streaming SHA-256 also detects backup corruption before any live data is restored. */
+    private static String sha256(Path file) throws IOException {
+        final MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = in.read(buffer)) != -1) digest.update(buffer, 0, count);
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static boolean validMarker(Path file, String expected) throws IOException {
