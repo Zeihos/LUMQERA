@@ -21,7 +21,7 @@ import org.bukkit.projectiles.ProjectileSource;
 
 import java.util.*;
 
-/** LUMQERA v1.0.0-RC13: PvP, clans, GUI shop and trades. */
+/** LUMQERA v1.0.0-RC14: PvP, clans, GUI shop and trades. */
 public final class LumqeraCore extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
     private static final String PREFIX = "§5§lLUMQERA §8» §r";
     private ClansService clans;
@@ -42,6 +42,17 @@ public final class LumqeraCore extends JavaPlugin implements CommandExecutor, Ta
     public void onEnable() {
         startupComplete = false;
         try {
+        // Restore any interrupted multi-file disband BEFORE YAML preflight or module loading.
+        // A failed recovery must leave the plugin disabled; otherwise shutdown could
+        // overwrite the journal's original state with inconsistent in-memory data.
+        try {
+            DisbandJournal.recover(getDataFolder().toPath());
+        } catch (IOException recoveryError) {
+            getLogger().severe("DISBAND RECOVERY FAILED. Server data was not modified by startup: "
+                    + recoveryError.getMessage());
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         // Parse all existing YAML strictly BEFORE any module can overwrite broken storage.
         // Bukkit's YamlConfiguration.loadConfiguration(File) can return an empty config
         // on parse failure; using that path for this check would risk data loss.
@@ -179,7 +190,7 @@ public final class LumqeraCore extends JavaPlugin implements CommandExecutor, Ta
         long ticks = Math.max(20L, getConfig().getLong("export.interval-seconds", 60L) * 20L);
         Bukkit.getScheduler().runTaskTimer(this, exporter::export, ticks, ticks);
         startupComplete = true;
-        getLogger().info("LUMQERA Core v1.0.0-RC13 started with " + clans.all().size() + " clans and " + land.state().allClaims().size() + " claims");
+        getLogger().info("LUMQERA Core v1.0.0-RC14 started with " + clans.all().size() + " clans and " + land.state().allClaims().size() + " claims");
         } catch (RuntimeException ex) {
             startupComplete = false;
             getLogger().severe("STARTUP FAILED: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
@@ -343,23 +354,48 @@ public final class LumqeraCore extends JavaPlugin implements CommandExecutor, Ta
                     send(player, "§cВ казне остались монеты. Сначала выведи всё через /treasury withdraw <сумма>.");
                     return true;
                 }
-                EconomyRegistry.Code closed = economy.closeEmptyTreasury(name);
-                if (closed != EconomyRegistry.Code.OK) {
-                    send(player, "§cНе удалось закрыть казну: " + closed + ". Распуск клана отменён.");
+                final WarRegistry.Finish[] result = {null};
+                final int[] removedClaims = {0};
+                try {
+                    DisbandJournal.execute(getDataFolder().toPath(), () -> {
+                        EconomyRegistry.Code closed = economy.closeEmptyTreasury(name);
+                        if (closed != EconomyRegistry.Code.OK)
+                            throw new IllegalStateException("Unable to close treasury: " + closed);
+
+                        if (!clans.disband(mine))
+                            throw new IllegalStateException("Unable to persist disbanded clan");
+
+                        result[0] = wars.state().abandon(name);
+                        wars.state().eraseClan(name);
+                        if (!wars.save()) throw new IllegalStateException("Cannot save wars.yml");
+
+                        outposts.state().eraseClan(name);
+                        if (!outposts.save()) throw new IllegalStateException("Cannot save outposts.yml");
+
+                        // One save after removing all clan claims; do not ignore save failure.
+                        removedClaims[0] = land.state().removeClan(name);
+                        if (!land.save()) throw new IllegalStateException("Cannot save land.yml");
+
+                        travel.state().deleteHome(name);
+                        if (!travel.save()) throw new IllegalStateException("Cannot save travel.yml");
+                    }, getLogger());
+                } catch (IOException error) {
+                    getLogger().severe("CLAN DISBAND aborted for " + name + ": " + error);
+                    for (Throwable suppressed : error.getSuppressed())
+                        getLogger().severe("DISBAND RESTORE ERROR: " + suppressed);
+                    send(player, "§cРоспуск не подтверждён. Данные восстановлены или требуют проверки. "
+                            + "Плагин отключён; администрация должна проверить журнал и перезапустить сервер.");
+                    // In-memory registries may already have been changed. Do not save on disable.
+                    startupComplete = false;
+                    getServer().getPluginManager().disablePlugin(this);
                     return true;
                 }
-                if (clans.disband(mine)) {
-                    WarRegistry.Finish forfeit = wars.state().abandon(name);
-                    if (forfeit != null) announceWar(forfeit);
-                    wars.state().eraseClan(name);
-                    wars.save();
-                    outposts.state().eraseClan(name);
-                    outposts.save();
-                    int removed = land.removeClan(name);
-                    if (travel.state().deleteHome(name)) travel.save();
-                    getLogger().info("CLAN DISBAND actor=" + self + " clan=" + name + " removedClaims=" + removed);
-                    send(player, "§eКлан §f" + name + " §eраспущен; удалено территорий: §f" + removed);
-                }
+                // Announce ONLY after all snapshots were saved and the transaction committed.
+                if (result[0] != null) announceWar(result[0]);
+                getLogger().info("CLAN DISBAND actor=" + self + " clan=" + name
+                        + " removedClaims=" + removedClaims[0]);
+                send(player, "§eКлан §f" + name + " §eраспущен; удалено территорий: §f"
+                        + removedClaims[0]);
             }
             default -> send(player, "§cНеизвестная команда. /clan help");
         }
@@ -413,7 +449,7 @@ public final class LumqeraCore extends JavaPlugin implements CommandExecutor, Ta
 
     private boolean adminCommand(CommandSender sender, String[] args) {
         if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
-            send(sender, "§dLumqeraCore §fv1.0.0-RC13 §7| Кланов: §f" + clans.all().size() + " §7| Чанков: §f" + land.state().allClaims().size());
+            send(sender, "§dLumqeraCore §fv1.0.0-RC14 §7| Кланов: §f" + clans.all().size() + " §7| Чанков: §f" + land.state().allClaims().size());
             send(sender, "§7Игроки: §f/claim, /unclaim, /claims, /top clans, /top pvp, /balance, /pay");
             if (sender.hasPermission("lumqera.admin")) {
                 send(sender, "§d/lumqera status §7— диагностика состояния игрового ядра");
@@ -431,7 +467,7 @@ public final class LumqeraCore extends JavaPlugin implements CommandExecutor, Ta
         }
         if (!sender.hasPermission("lumqera.admin")) { send(sender, "§cНедостаточно прав."); return true; }
         if (args[0].equalsIgnoreCase("status")) {
-            send(sender, "§dLUMQERA §fv1.0.0-RC13 §7| Paper: §f" + Bukkit.getBukkitVersion());
+            send(sender, "§dLUMQERA §fv1.0.0-RC14 §7| Paper: §f" + Bukkit.getBukkitVersion());
             send(sender, "§7Онлайн: §f" + Bukkit.getOnlinePlayers().size() + "§7 | Кланы: §f" + clans.all().size()
                     + "§7 | Чанки: §f" + land.state().allClaims().size()
                     + "§7 | Аванпосты: §f" + outposts.state().all().size());
