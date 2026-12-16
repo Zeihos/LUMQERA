@@ -48,9 +48,11 @@ public final class LumqeraCore extends JavaPlugin implements CommandExecutor, Ta
         try {
             DisbandJournal.recover(getDataFolder().toPath());
         } catch (IOException recoveryError) {
-            getLogger().severe("DISBAND RECOVERY FAILED. Server data was not modified by startup: "
-                    + recoveryError.getMessage());
+            getLogger().severe("DISBAND RECOVERY FAILED. YAML may be partially restored; "
+                    + "manual inspection required: " + recoveryError.getMessage());
+            getLogger().severe("Shutting down Paper to avoid running without land/clan protection.");
             getServer().getPluginManager().disablePlugin(this);
+            getServer().shutdown();
             return;
         }
         // Parse all existing YAML strictly BEFORE any module can overwrite broken storage.
@@ -384,10 +386,11 @@ public final class LumqeraCore extends JavaPlugin implements CommandExecutor, Ta
                     for (Throwable suppressed : error.getSuppressed())
                         getLogger().severe("DISBAND RESTORE ERROR: " + suppressed);
                     send(player, "§cРоспуск не подтверждён. Данные восстановлены или требуют проверки. "
-                            + "Плагин отключён; администрация должна проверить журнал и перезапустить сервер.");
+                            + "Сервер будет остановлен для защиты данных. Администрация должна проверить журнал.");
                     // In-memory registries may already have been changed. Do not save on disable.
                     startupComplete = false;
                     getServer().getPluginManager().disablePlugin(this);
+                    getServer().shutdown();
                     return true;
                 }
                 // Announce ONLY after all snapshots were saved and the transaction committed.
