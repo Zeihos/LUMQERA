@@ -1,7 +1,7 @@
 plugins { java }
 
 group = "ru.lumqera"
-version = "1.0.0-RC13"
+version = "1.0.0-RC14"
 
 repositories {
     mavenCentral()
